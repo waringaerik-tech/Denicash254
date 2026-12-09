@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   createStkPassword,
   MpesaClient,
+  MpesaRequestUnconfirmedError,
   normalizeKenyanPhone,
   readB2cConfig,
   readMpesaConfig,
@@ -197,4 +198,24 @@ test("caches the access token and sends a valid STK request", async () => {
   assert.equal(calls, 2);
   assert.equal(pushedBody?.PartyA, "254712345678");
   assert.equal(pushedBody?.Amount, 250);
+});
+
+test("treats a lost STK response as unconfirmed instead of a confirmed rejection", async () => {
+  const fetcher: typeof fetch = async input => {
+    if (String(input).includes("/oauth/")) {
+      return new Response(JSON.stringify({ access_token: "token", expires_in: "3600" }), { status: 200 });
+    }
+    throw new TypeError("fetch failed");
+  };
+  const client = new MpesaClient(config, fetcher);
+
+  await assert.rejects(
+    client.initiateStkPush({
+      phone: "0712345678",
+      amount: 250,
+      accountReference: "BLK-user1",
+      transactionDesc: "Registration"
+    }),
+    MpesaRequestUnconfirmedError
+  );
 });

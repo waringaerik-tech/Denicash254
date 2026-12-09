@@ -8,6 +8,13 @@ export class ConfigurationError extends Error {}
 
 export class MpesaProviderError extends Error {}
 
+export class MpesaRequestUnconfirmedError extends Error {
+  constructor(cause: unknown) {
+    super("Safaricom did not confirm whether it received the M-Pesa request.", { cause });
+    this.name = "MpesaRequestUnconfirmedError";
+  }
+}
+
 export function validMpesaCallbackToken(supplied: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   const expected = env.MPESA_CALLBACK_TOKEN || "";
   if (!expected || !supplied) return false;
@@ -228,30 +235,36 @@ export class MpesaClient {
     }
 
     const timestamp = timestampInNairobi(new Date(this.now()));
-    const response = await this.fetcher(
-      `${this.baseUrl}/mpesa/stkpush/v1/processrequest`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${await this.accessToken()}`,
-          "Content-Type": "application/json"
-        },
-        signal: AbortSignal.timeout(10_000),
-        body: JSON.stringify({
-          BusinessShortCode: this.config.shortcode,
-          Password: createStkPassword(this.config.shortcode, this.config.passkey, timestamp),
-          Timestamp: timestamp,
-          TransactionType: this.config.transactionType,
-          Amount: request.amount,
-          PartyA: phone,
-          PartyB: this.config.shortcode,
-          PhoneNumber: phone,
-          CallBackURL: this.config.callbackUrl,
-          AccountReference: request.accountReference,
-          TransactionDesc: request.transactionDesc
-        })
-      }
-    );
+    const accessToken = await this.accessToken();
+    let response: Response;
+    try {
+      response = await this.fetcher(
+        `${this.baseUrl}/mpesa/stkpush/v1/processrequest`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json"
+          },
+          signal: AbortSignal.timeout(30_000),
+          body: JSON.stringify({
+            BusinessShortCode: this.config.shortcode,
+            Password: createStkPassword(this.config.shortcode, this.config.passkey, timestamp),
+            Timestamp: timestamp,
+            TransactionType: this.config.transactionType,
+            Amount: request.amount,
+            PartyA: phone,
+            PartyB: this.config.shortcode,
+            PhoneNumber: phone,
+            CallBackURL: this.config.callbackUrl,
+            AccountReference: request.accountReference,
+            TransactionDesc: request.transactionDesc
+          })
+        }
+      );
+    } catch (error) {
+      throw new MpesaRequestUnconfirmedError(error);
+    }
     const body = await readJson(response);
     if (
       !response.ok ||

@@ -5,6 +5,7 @@ import {
   ConfigurationError,
   MpesaClient,
   MpesaProviderError,
+  MpesaRequestUnconfirmedError,
   normalizeKenyanPhone,
   readMpesaConfig,
   validMpesaCallbackToken
@@ -230,7 +231,12 @@ export function createPaymentsRouter(express: typeof import("express")) {
       }
       if (existingPayment?.status === "PENDING") {
         response.status(202).json({
-          data: { paymentId: existingPayment.id, amount: existingPayment.amount, status: existingPayment.status }
+          data: {
+            paymentId: existingPayment.id,
+            amount: existingPayment.amount,
+            status: existingPayment.status,
+            requestConfirmed: Boolean(existingPayment.checkoutRequestId)
+          }
         });
         return;
       }
@@ -254,11 +260,16 @@ export function createPaymentsRouter(express: typeof import("express")) {
         if (!isUniqueConstraintError(error)) throw error;
         const concurrentPayment = await prisma.payment.findFirst({
           where: { pendingKey, status: "PENDING" },
-          select: { id: true, amount: true }
+          select: { id: true, amount: true, checkoutRequestId: true }
         });
         if (!concurrentPayment) throw error;
         response.status(202).json({
-          data: { paymentId: concurrentPayment.id, amount: concurrentPayment.amount, status: "PENDING" }
+          data: {
+            paymentId: concurrentPayment.id,
+            amount: concurrentPayment.amount,
+            status: "PENDING",
+            requestConfirmed: Boolean(concurrentPayment.checkoutRequestId)
+          }
         });
         return;
       }
@@ -275,9 +286,25 @@ export function createPaymentsRouter(express: typeof import("express")) {
           data: { merchantRequestId: result.MerchantRequestID, checkoutRequestId: result.CheckoutRequestID }
         });
         response.status(202).json({
-          data: { paymentId: payment.id, amount, status: "PENDING", customerMessage: result.CustomerMessage }
+          data: {
+            paymentId: payment.id,
+            amount,
+            status: "PENDING",
+            requestConfirmed: true,
+            customerMessage: result.CustomerMessage
+          }
         });
       } catch (error) {
+        if (error instanceof MpesaRequestUnconfirmedError) {
+          await prisma.payment.update({
+            where: { id: payment.id },
+            data: { resultDesc: error.message }
+          });
+          response.status(202).json({
+            data: { paymentId: payment.id, amount, status: "PENDING", requestConfirmed: false }
+          });
+          return;
+        }
         if (error instanceof MpesaProviderError) {
           await prisma.payment.update({
             where: { id: payment.id },
@@ -305,7 +332,7 @@ export function createPaymentsRouter(express: typeof import("express")) {
       const paymentId = z.string().uuid().parse(request.params.paymentId);
       let payment = await prisma.payment.findFirst({
         where: { id: paymentId, userId: request.userId!, purpose: "APPLICATION_FEE" },
-        select: { id: true, amount: true, status: true, checkoutRequestId: true }
+        select: { id: true, amount: true, status: true, checkoutRequestId: true, resultCode: true }
       });
       if (!payment) {
         response.status(404).json({
@@ -317,7 +344,7 @@ export function createPaymentsRouter(express: typeof import("express")) {
         await refreshProductionApplicationFeeStatus(payment.id, payment.checkoutRequestId);
         payment = await prisma.payment.findUnique({
           where: { id: payment.id },
-          select: { id: true, amount: true, status: true, checkoutRequestId: true }
+          select: { id: true, amount: true, status: true, checkoutRequestId: true, resultCode: true }
         });
         if (!payment) {
           response.status(404).json({
@@ -326,7 +353,15 @@ export function createPaymentsRouter(express: typeof import("express")) {
           return;
         }
       }
-      response.json({ data: { id: payment.id, amount: payment.amount, status: payment.status } });
+      response.json({
+        data: {
+          id: payment.id,
+          amount: payment.amount,
+          status: payment.status,
+          requestConfirmed: Boolean(payment.checkoutRequestId),
+          resultCode: payment.resultCode
+        }
+      });
     } catch (error) {
       next(error);
     }

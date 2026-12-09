@@ -124,7 +124,14 @@ app.use((error: unknown, _request: express.Request, response: express.Response, 
     response.status(409).json({ error: { code: "ALREADY_EXISTS", message: "An account with that email address or phone number already exists." } });
     return;
   }
-  console.error("API request failed.");
+  const failureDetails = error instanceof Prisma.PrismaClientKnownRequestError
+    ? { errorType: error.name, errorCode: error.code }
+    : { errorType: error instanceof Error ? error.name : typeof error };
+  console.error("API request failed.", {
+    method: _request.method,
+    path: _request.path,
+    ...failureDetails
+  });
   response.status(500).json({ error: { code: "INTERNAL_ERROR", message: "The request could not be completed." } });
 });
 

@@ -1123,6 +1123,11 @@ function applicationPhone(){
   return `<div class="narrow"><div class="card" style="padding:32px 28px"><span class="eyebrow">Contact details</span><h1 style="font-size:2rem">Confirm your phone number</h1><p>Enter the Kenyan mobile number where you want to receive the payment prompt.</p><div class="disclosure account-notice"><b>Application fee:</b> ${KES(fee)} (10% of your ${KES(amount)} request). This is separate from any interest on a future loan offer and does not guarantee approval. If your application is rejected or withdrawn, the full fee will be refunded manually to the original M-Pesa number.</div><form id="application-phone-form" novalidate><label for="application-phone-input">M-Pesa number</label><input id="application-phone-input" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="0712 345 678 or +254 712 345 678" value="${esc(S.user?.phone||"")}" required><label class="check"><input id="application-fee-consent" type="checkbox" required><span>I agree to pay the ${KES(fee)} application fee and understand the refund terms above.</span></label><p id="application-fee-status" class="form-hint" role="status" aria-live="polite">Checking whether production payment is available…</p><div class="err" id="application-phone-error" role="alert"></div><button class="btn full" disabled>Checking payment…</button></form></div></div>`;
 }
 
+function showUnconfirmedApplicationFeeRequest(status,button){
+  status.textContent="Safaricom did not return a request reference. Check your M-Pesa phone; do not retry while this payment is pending. Contact support if no prompt appears.";
+  button.disabled=true;button.textContent="Awaiting confirmation";
+}
+
 async function watchApplicationFee(paymentId){
   const status=$("#application-fee-status"),button=$("#application-phone-form button");
   for(let attempt=0;attempt<20;attempt++){
@@ -1132,6 +1137,13 @@ async function watchApplicationFee(paymentId){
       if(payment.status==="SUCCESS"){
         S.notice="Your application fee is confirmed. Your application is awaiting review; this payment is not an approval or a promise of funds.";
         location.hash="#/dash";go();return;
+      }
+      if(payment.status==="PENDING"&&payment.requestConfirmed===false){
+        showUnconfirmedApplicationFeeRequest(status,button);return
+      }
+      if(payment.status==="FAILED"&&payment.resultCode===4999){
+        status.textContent='Safaricom returned "Merchant does not exist" (4999). Verify the live shortcode is enabled for STK Push and matches the Buy Goods Online setup and passkey before retrying.';
+        button.disabled=true;button.textContent="M-Pesa setup needs attention";return
       }
       if(payment.status!=="PENDING"){
         status.textContent=`Payment ${payment.status.toLowerCase()}. No successful fee payment has been recorded. You can try again.`;
@@ -1173,6 +1185,9 @@ function applicationPhoneM(){
       const payment=await api("/payments/production/application-fee",{
         method:"POST",body:JSON.stringify({applicationId:application.id,phone,acceptTerms:true})
       });
+      if(payment.status==="PENDING"&&payment.requestConfirmed===false){
+        showUnconfirmedApplicationFeeRequest(status,button);return
+      }
       status.textContent=`An M-Pesa payment request for ${KES(payment.amount)} is pending for ${phone}. Complete it on your phone.`;
       if(payment.status==="SUCCESS"){
         S.notice="Your application fee is confirmed. Your application is awaiting review; this payment is not an approval or a promise of funds.";
